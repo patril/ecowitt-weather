@@ -1192,6 +1192,102 @@
       ],
       "title": "Vapor Pressure Deficit (VPD)",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "weather-postgres"
+      },
+      "description": "Surface HDWI proxy: VPD (hPa) × sustained wind speed (m/s). Green below P75, yellow from P75, red from P90 of valid observations in the trailing 365 days (including nighttime). Scale maximum is at least P99 and the current reading. Not the official 500 m atmospheric HDWI or a wildfire danger rating. Readings older than two minutes are unavailable.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 1,
+          "unit": "suffix: hPa·m/s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 91
+      },
+      "id": 25,
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "showThresholdLabels": true,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN observed_at >= NOW() - INTERVAL '2 minutes' THEN CASE WHEN outdoor_humidity_pct BETWEEN 0 AND 100 AND outdoor_temp_f IS NOT NULL AND wind_speed_mph >= 0 THEN 6.108 * exp(17.27 * ((outdoor_temp_f - 32.0) * 5.0 / 9.0) / (((outdoor_temp_f - 32.0) * 5.0 / 9.0) + 237.3)) * (1.0 - outdoor_humidity_pct / 100.0) * wind_speed_mph * 0.44704 END END AS \"HDWI\" FROM weather_observation ORDER BY observed_at DESC LIMIT 1",
+          "refId": "A"
+        },
+        {
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH history AS (SELECT CASE WHEN outdoor_humidity_pct BETWEEN 0 AND 100 AND outdoor_temp_f IS NOT NULL AND wind_speed_mph >= 0 THEN 6.108 * exp(17.27 * ((outdoor_temp_f - 32.0) * 5.0 / 9.0) / (((outdoor_temp_f - 32.0) * 5.0 / 9.0) + 237.3)) * (1.0 - outdoor_humidity_pct / 100.0) * wind_speed_mph * 0.44704 END AS hdwi FROM weather_observation WHERE observed_at >= NOW() - INTERVAL '365 days' AND observed_at < NOW()), percentiles AS (SELECT percentile_cont(0.75) WITHIN GROUP (ORDER BY hdwi) AS p75, percentile_cont(0.90) WITHIN GROUP (ORDER BY hdwi) AS p90, percentile_cont(0.99) WITHIN GROUP (ORDER BY hdwi) AS p99 FROM history WHERE hdwi IS NOT NULL), latest AS (SELECT CASE WHEN observed_at >= NOW() - INTERVAL '2 minutes' THEN CASE WHEN outdoor_humidity_pct BETWEEN 0 AND 100 AND outdoor_temp_f IS NOT NULL AND wind_speed_mph >= 0 THEN 6.108 * exp(17.27 * ((outdoor_temp_f - 32.0) * 5.0 / 9.0) / (((outdoor_temp_f - 32.0) * 5.0 / 9.0) + 237.3)) * (1.0 - outdoor_humidity_pct / 100.0) * wind_speed_mph * 0.44704 END END AS \"HDWI\" FROM weather_observation ORDER BY observed_at DESC LIMIT 1) SELECT p75 AS \"P75\", p90 AS \"P90\", GREATEST(1.0, p99, p90 * 1.1, (SELECT \"HDWI\" FROM latest)) AS \"Scale max\" FROM percentiles WHERE p75 IS NOT NULL AND p90 > p75",
+          "refId": "B"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "configFromData",
+          "options": {
+            "configRefId": "B",
+            "mappings": [
+              {
+                "fieldName": "P75",
+                "handlerKey": "threshold1",
+                "handlerArguments": {
+                  "threshold": {
+                    "color": "yellow"
+                  }
+                }
+              },
+              {
+                "fieldName": "P90",
+                "handlerKey": "threshold1",
+                "handlerArguments": {
+                  "threshold": {
+                    "color": "red"
+                  }
+                }
+              },
+              {
+                "fieldName": "Scale max",
+                "handlerKey": "max"
+              }
+            ]
+          }
+        }
+      ],
+      "title": "Hot-Dry-Windy Index (Surface)",
+      "type": "gauge"
     }
   ],
   "refresh": "30s",
