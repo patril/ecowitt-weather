@@ -1288,6 +1288,71 @@
       ],
       "title": "Hot-Dry-Windy Index (Surface)",
       "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "weather-postgres"
+      },
+      "description": "Hourly Canadian Fine Fuel Moisture Code (0–101; higher is drier). Uses the last completed UTC hour, with WH40 rainfall preferred and WS90 fallback. Hidden if stale, missing inputs, or fewer than 24 consecutive valid hours after initialization. Colors are local exploratory bands (85 and 90), not official fire danger ratings.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 101,
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 85
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 91
+      },
+      "id": 26,
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "showThresholdLabels": true,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN hour_end >= NOW() - INTERVAL '75 minutes' AND consecutive_hours = 24 THEN ffmc END AS \"FFMC\" FROM hourly_ffmc ORDER BY hour_end DESC LIMIT 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Fine Fuel Moisture Code (Hourly)",
+      "type": "gauge"
     }
   ],
   "refresh": "30s",
