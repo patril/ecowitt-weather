@@ -428,6 +428,64 @@ Or calculate a specific station-local date:
 docker compose run --rm --no-deps collector python daily_energy_job.py 2026-08-25
 ```
 
+## Hourly Fine Fuel Moisture Code (FFMC)
+
+The Current Conditions dashboard includes an FFMC gauge beside surface HDWI.
+FFMC estimates the moisture of fine dead surface fuels, not soil moisture or
+live vegetation. The hourly Van Wagner (1977) method uses temperature, relative
+humidity, sustained wind and hourly rainfall, together with the previous hour's
+FFMC. See [Canadian CFFDRS hourly FFMC documentation](https://search.r-project.org/CRAN/refmans/cffdrs/html/hffmc.html).
+Station wind is used as measured; it may differ from the standard exposed
+10 m wind used by the reference model. This is an informational station estimate,
+not an official fire danger rating or a prediction of whether a fire will occur.
+
+- The job runs every five minutes and processes only completed UTC hours, with
+  a two-minute ingestion delay. UTC avoids ambiguous or missing DST hours.
+- The first run replays retained observations; subsequent runs resume from the
+  latest stored hour, including after a reboot. The `hourly_ffmc` table stores
+  FFMC, weather inputs in SI units, rainfall, selected gauge and consecutive
+  valid hours. Missing hours are stored with a null FFMC.
+- Temperature, RH and sustained wind are averaged from the valid samples in
+  each hour. A gap greater than five minutes invalidates the hour.
+- Rainfall is the change in the yearly accumulation counter across the hour.
+  WH40 (including WH40H) is preferred, even if it records zero; WS90 is used
+  only if WH40 cannot provide a valid full-hour accumulation. The gauges are
+  never added together. Negative counter changes (including a yearly reset)
+  invalidate that gauge for the hour; neither a reset nor an outage is assumed
+  to be dry weather. Rain near hour boundaries is subject to sampling resolution.
+- A missing input breaks the moisture-state chain. The next valid hour starts
+  at FFMC 85, with 24 consecutive valid hours required before displaying the
+  result. This is a conservative project warm-up policy rather than an official
+  CFFDRS requirement. The gauge also suppresses data older than 75 minutes.
+- FFMC has a 0–101 scale. Green below 85, yellow 85–89.9 and red from 90
+  are exploratory display bands, not validated local fire-danger categories.
+
+For existing deployments, apply the migration before rebuilding the collector
+and scheduler images:
+
+```bash
+bash scripts/run-migrations.sh
+docker compose up -d --build
+```
+
+The scheduler automatically catches up. To calculate pending hours manually,
+or rebuild all derived FFMC history after correcting old observations:
+
+```bash
+docker compose exec daily-energy-scheduler python ffmc_job.py
+docker compose exec daily-energy-scheduler python ffmc_job.py --rebuild
+```
+
+The rebuild deletes only derived FFMC rows and commits in 24-hour batches; raw
+weather and rain observations are unchanged. An interrupted run resumes from its
+latest committed hour. A database advisory lock prevents overlapping runs.
+
+Run the FFMC unit tests with:
+
+```bash
+docker compose run --rm --no-deps collector python -m unittest -v test_ffmc
+```
+
 ## Tests
 
 The calculation and alert tests use Python's standard `unittest` module:
