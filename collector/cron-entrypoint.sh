@@ -31,6 +31,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 
 5 0 * * * root . /run/ecowitt-cron.env && cd /app && python daily_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_wind_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_weather_job.py yesterday >> /proc/1/fd/1 2>> /proc/1/fd/2
 0 3 * * * root . /run/ecowitt-cron.env && cd /app && python daily_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_wind_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_weather_job.py yesterday >> /proc/1/fd/1 2>> /proc/1/fd/2
+*/5 * * * * root . /run/ecowitt-cron.env && cd /app && python ffmc_job.py >> /proc/1/fd/1 2>> /proc/1/fd/2
 0 12 * * * root . /run/ecowitt-cron.env && cd /app && python battery_alert_job.py >> /proc/1/fd/1 2>> /proc/1/fd/2
 EOF
 
