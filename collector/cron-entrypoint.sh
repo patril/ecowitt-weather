@@ -12,6 +12,10 @@ import shlex
 values = {
     "DATABASE_URL": os.environ["DATABASE_URL"],
     "STATION_TIMEZONE": os.environ.get("STATION_TIMEZONE", "America/New_York"),
+    "STATION_LATITUDE": os.environ.get("STATION_LATITUDE", ""),
+    "STATION_LONGITUDE": os.environ.get("STATION_LONGITUDE", ""),
+    "STATION_ELEVATION_M": os.environ.get("STATION_ELEVATION_M", "0"),
+    "STATION_WIND_HEIGHT_M": os.environ.get("STATION_WIND_HEIGHT_M", "2"),
     "DAILY_ENERGY_MAX_GAP_SECONDS": os.environ.get("DAILY_ENERGY_MAX_GAP_SECONDS", "300"),
     "USE_MOCK_GW3000": os.environ.get("USE_MOCK_GW3000", "false"),
     "ECOWITT_REAL_URL": os.environ.get("ECOWITT_REAL_URL", "http://192.168.4.131/get_livedata_info"),
@@ -32,6 +36,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 5 0 * * * root . /run/ecowitt-cron.env && cd /app && python daily_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_wind_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_weather_job.py yesterday >> /proc/1/fd/1 2>> /proc/1/fd/2
 0 3 * * * root . /run/ecowitt-cron.env && cd /app && python daily_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_wind_energy_job.py yesterday --max-gap-seconds "$DAILY_ENERGY_MAX_GAP_SECONDS" && python daily_weather_job.py yesterday >> /proc/1/fd/1 2>> /proc/1/fd/2
 */5 * * * * root . /run/ecowitt-cron.env && cd /app && python ffmc_job.py >> /proc/1/fd/1 2>> /proc/1/fd/2
+15 * * * * root . /run/ecowitt-cron.env && cd /app && python drought_job.py >> /proc/1/fd/1 2>> /proc/1/fd/2
 0 12 * * * root . /run/ecowitt-cron.env && cd /app && python battery_alert_job.py >> /proc/1/fd/1 2>> /proc/1/fd/2
 EOF
 

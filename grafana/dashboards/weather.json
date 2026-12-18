@@ -1353,6 +1353,106 @@
       ],
       "title": "Fine Fuel Moisture Code (Hourly)",
       "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "weather-postgres"
+      },
+      "description": "Local 30- and 90-day precipitation minus FAO-56 reference ET, ranked against 1991–2020 water balances for the same seasonal end date. Uses USDM percentile bands, not official USDM status. No Data means missing baseline, incomplete sensor coverage, or stale results. Ends yesterday in station-local time, independent of dashboard time picker.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No Data",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "None": {
+                  "index": 0,
+                  "text": "None",
+                  "color": "green"
+                },
+                "D0": {
+                  "index": 1,
+                  "text": "D0 · Abnormally dry",
+                  "color": "#f0dc00"
+                },
+                "D1": {
+                  "index": 2,
+                  "text": "D1 · Moderate",
+                  "color": "#fcd37f"
+                },
+                "D2": {
+                  "index": 3,
+                  "text": "D2 · Severe",
+                  "color": "#ffaa00"
+                },
+                "D3": {
+                  "index": 4,
+                  "text": "D3 · Extreme",
+                  "color": "#e60000"
+                },
+                "D4": {
+                  "index": 5,
+                  "text": "D4 · Exceptional",
+                  "color": "#730000"
+                },
+                "No Data": {
+                  "index": 6,
+                  "text": "No Data",
+                  "color": "gray"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "gray",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 91
+      },
+      "id": 27,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "vertical",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(s.category_30, 'No Data') AS \"30 days\", COALESCE(s.category_90, 'No Data') AS \"90 days\" FROM (SELECT 1) AS anchor LEFT JOIN drought_status s ON s.singleton AND s.observation_date = CURRENT_DATE - 1 AND s.calculated_at >= NOW() - INTERVAL '26 hours' ",
+          "refId": "A"
+        }
+      ],
+      "title": "Local Drought Conditions",
+      "type": "stat"
     }
   ],
   "refresh": "30s",
