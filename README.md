@@ -70,9 +70,9 @@ STATION_LATITUDE=YOUR_LATITUDE
 STATION_LONGITUDE=YOUR_LONGITUDE
 ```
 
-The station coordinates are used only for solar geometry and clear-sky irradiance. They are not
-hard-coded in the application, so the sky-condition estimator can be used at any station location.
-If they are omitted, the dashboard reports the sky condition as `Unavailable`.
+The station coordinates are used for solar geometry, clear-sky irradiance and the optional drought
+calculations described below. They are not hard-coded in the application.
+If they are omitted, the dashboard reports the sky condition as `Unavailable` and drought as `No Data`.
 
 Prepare the bind-mounted directories:
 
@@ -486,12 +486,117 @@ Run the FFMC unit tests with:
 docker compose run --rm --no-deps collector python -m unittest -v test_ffmc
 ```
 
+## Local drought conditions
+
+The Current Conditions dashboard displays **30-day and 90-day local drought conditions**
+beside HDWI and FFMC. The indicator uses the U.S. Drought Monitor's
+[example historical percentile thresholds](https://droughtmonitor.unl.edu/About/AbouttheData/DroughtClassification.aspx):
+None (>30th percentile), D0 (20–30), D1 (10–20), D2 (5–10), D3 (2–5), D4 (≤2),
+with the lower endpoint exclusive except D4. It is a **local climatic water-balance
+indicator**, not an official USDM classification, a measurement of soil moisture,
+or a parametrically fitted SPEI.
+
+Daily reference evapotranspiration (ET₀) follows
+[FAO-56 Penman-Monteith](https://www.fao.org/4/X0490E/x0490e08.htm), using
+temperature, humidity, sustained wind, absolute (station) pressure, integrated
+shortwave radiation, station latitude and estimated net radiation. The soil heat
+flux is assumed negligible over a day. Wind is normalized to 2 m, and the daily
+equation is adjusted approximately for DST day length. Configure station location
+and sensor height in the existing .env file:
+
+```dotenv
+STATION_LATITUDE=YOUR_LATITUDE
+STATION_LONGITUDE=YOUR_LONGITUDE
+STATION_TIMEZONE=YOUR_IANA_TIMEZONE
+STATION_ELEVATION_M=0
+STATION_WIND_HEIGHT_M=2
+```
+
+Elevation (metres above sea level) and anemometer height (metres above ground)
+default to 0 and 2 respectively; set these to the actual installation values.
+No coordinates are inferred from a deployment's region. The gateway's daily
+rain counter must reset at station-local midnight.
+
+For existing deployments, apply the idempotent migration, rebuild, and explicitly
+seed the station-specific reference dataset:
+
+```bash
+bash scripts/run-migrations.sh
+docker compose up -d --build
+docker compose exec daily-energy-scheduler python drought_job.py --fetch-climatology
+```
+
+The last command sends the configured station coordinates, timezone and elevation
+to [Open-Meteo's Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api)
+to download ERA5 daily precipitation and reference ET₀ once (1990-10-04 through
+2020-12-31, including the lead-in for the 90-day window). ERA5 is global; no
+Florida-specific threshold or provider is required. Check the API's applicable
+[terms and limits](https://open-meteo.com/en/terms) before use; this convenience
+command targets personal/non-commercial use. The underlying ERA5 grid is much
+coarser than a personal station and its ET₀ calculation and exposure can differ.
+These comparisons are estimates, especially where localized rain, snow, terrain
+or shelter affect readings. Open-Meteo daily data use a fixed UTC offset across
+the requested range (not historical DST day boundaries); the resulting hourly
+boundary difference is another approximation. Data: ERA5 via Open-Meteo (CC BY 4.0).
+
+Alternatively, import a provider-neutral CSV, with exactly one row per date over
+the same baseline interval and header `date,precipitation_mm,et0_mm`. Use
+representative station-local calendar days, water-equivalent precipitation and
+grass-reference ET₀. Validate the location, time zone, source and units before
+importing. Replacement is atomic; a malformed or incomplete import is rejected.
+
+```bash
+docker compose exec -T daily-energy-scheduler python drought_job.py --import-climatology - --source "My climate dataset" < climate.csv
+```
+
+The normal job does not call an external API. It runs hourly at :15, caches daily
+observations in `daily_water_balance`, and publishes the latest status in
+`drought_status`. It automatically calculates the last 90 completed station-local
+days on first run; later runs add missed days and retry an incomplete yesterday.
+`drought_climatology` holds the imported observations separately. Each station
+configuration (including height, elevation and timezone) has its own key, so
+changing configuration requires a fresh baseline import. On initial installation
+with no baseline, the ET₀ and observed water-balance data still accumulate if
+coordinates and sensors are available.
+
+Each day requires valid weather observations within five minutes of each edge,
+with at most 30 minutes between valid readings. Short gaps are interpolated;
+larger gaps or invalid required sensor fields result in a missing ET₀.
+Rain uses a single gauge's nondecreasing daily counter (WH40/WH40H preferred,
+WS90 fallback), with samples within five minutes of the edges and gaps no
+longer than two hours. A reported zero is valid; missing/reset counters are not
+treated as zero. Precipitation near midnight may be affected by polling
+resolution. A liquid-rain gauge cannot reliably measure frozen precipitation,
+so classifications in snowy climates require representative water-equivalent
+measurements; this model does not account for snowpack storage or snowmelt.
+
+For each window, the measured daily balances (rain − ET₀) are summed and compared
+with the same-length window ending on the equivalent month/day of each reference
+year (February 29 maps to February 28 in non-leap years). Percentile is
+100 × (number lower + 0.5 × ties + 0.5)/(reference count + 1).
+No distribution fit or region-specific cutoffs are assumed. Thirty complete
+reference years and every observed day of the selected window are required.
+A missing observation, missing climatology, unconfigured coordinates or stale
+status displays `No Data`, not `None` (normal/wet). With 30 annual samples,
+extreme percentiles are coarse estimates, not precise return periods.
+
+After correcting raw observations or to recalculate manually:
+
+```bash
+docker compose exec daily-energy-scheduler python drought_job.py --rebuild
+```
+
+This replaces only the last 90 days of derived local water balance for the
+configured station; raw observations and imported climate history are unchanged.
+A database transaction advisory lock prevents overlapping calculations. The
+baseline is validated before import and persisted for offline daily use.
+
 ## Tests
 
 The calculation and alert tests use Python's standard `unittest` module:
 
 ```bash
-docker compose run --rm --no-deps collector python -m unittest test_daily_energy.py test_sky_condition.py test_lightning_alert.py
+docker compose run --rm --no-deps collector python -m unittest discover -v
 ```
 
 They cover solar-energy units, irregular sampling, missing-data gaps, empty/single-reading days,
