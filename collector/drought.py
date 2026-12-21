@@ -3,13 +3,16 @@
 All water depths are mm, temperatures Celsius, radiation MJ/m²/day,
 wind m/s and pressure kPa after converting the raw station observations.
 """
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from math import acos, cos, exp, isfinite, log, pi, sin, tan
 
 BASELINE_START = date(1990, 10, 4)  # 89 days before 1991-01-01
 BASELINE_END = date(2020, 12, 31)
 REFERENCE_YEARS = range(1991, 2021)
 WINDOWS = (30, 90)
+MIN_LOCAL_PERCENT = 95
+ARCHIVE_DELAY_DAYS = 7
+HOUR = timedelta(hours=1)
 EDGE_GAP = timedelta(minutes=5)
 WEATHER_GAP = timedelta(minutes=30)
 RAIN_GAP = timedelta(hours=2)
@@ -113,6 +116,85 @@ def accumulated(balance, end, window):
     vals = [balance.get(d) for d in dates(end - timedelta(days=window - 1), end)]
     return sum(vals) if all(v is not None and isfinite(v) for v in vals) else None
 
+
+
+def valid_depth(value):
+    return isinstance(value, (int, float)) and isfinite(value) and value >= 0
+
+
+def observed_day(values):
+    """A fully measured day needs both valid precipitation and reference ET."""
+    return all(valid_depth(v) for v in values)
+
+
+def station_coverage(local, end, window):
+    valid = sum(observed_day(local.get(d, (None, None)))
+                for d in dates(end - timedelta(days=window - 1), end))
+    return valid * 100 >= window * MIN_LOCAL_PERCENT
+
+
+def effective_day(local, archive):
+    """Prefer measured values independently; a measured zero is not missing."""
+    return tuple(a if valid_depth(a) else b if valid_depth(b) else None
+                 for a, b in zip(local, archive))
+
+
+def repaired_window(local, archive, end, window):
+    """Return (water balance, estimated-day count), or (None, None).
+
+    Require >=95% fully observed days AND a usable pair of inputs for every
+    day; no partial-window normalization or zero-filling.
+    """
+    if not station_coverage(local, end, window):
+        return None, None
+    total, estimated = 0.0, 0
+    for d in dates(end - timedelta(days=window - 1), end):
+        measured = local.get(d, (None, None))
+        rain, et0 = effective_day(measured, archive.get(d, (None, None)))
+        if rain is None or et0 is None:
+            return None, None
+        total += rain - et0
+        estimated += not observed_day(measured)
+    return total, estimated
+
+
+def eligible_gap_dates(local, archive, end):
+    """Only repair gaps in windows that meet the measured-coverage threshold."""
+    cutoff = end + timedelta(days=1 - ARCHIVE_DELAY_DAYS)
+    result = set()
+    for window in WINDOWS:
+        if station_coverage(local, end, window):
+            for d in dates(end - timedelta(days=window - 1), min(end, cutoff)):
+                measured = local.get(d, (None, None))
+                if not observed_day(effective_day(measured, archive.get(d, (None, None)))):
+                    result.add(d)
+    return sorted(result)
+
+
+def aggregate_archive_day(hourly, day, zone):
+    """Aggregate preceding-hour ERA5 amounts to a station-local calendar day.
+
+    UTC timestamps preserve historical DST. For a fractional-hour timezone,
+    prorate the two boundary intervals; require continuous valid coverage
+    separately for each variable.
+    """
+    start = datetime.combine(day, time.min, tzinfo=zone).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
+    if end <= start:
+        return None, None
+    hour_end = start.replace(minute=0, second=0, microsecond=0) + HOUR
+    sums = [0.0, 0.0]
+    complete = [True, True]
+    while hour_end - HOUR < end:
+        overlap = min(hour_end, end) - max(hour_end - HOUR, start)
+        fraction = overlap.total_seconds() / 3600
+        for i, v in enumerate(hourly.get(hour_end, (None, None))):
+            if valid_depth(v):
+                sums[i] += v * fraction
+            else:
+                complete[i] = False
+        hour_end += HOUR
+    return tuple(v if ok else None for v, ok in zip(sums, complete))
 
 def reference_values(baseline, end, window):
     # Match month/day, including leap day (use Feb 28 in non-leap years).
