@@ -575,9 +575,10 @@ with the same-length window ending on the equivalent month/day of each reference
 year (February 29 maps to February 28 in non-leap years). Percentile is
 100 × (number lower + 0.5 × ties + 0.5)/(reference count + 1).
 No distribution fit or region-specific cutoffs are assumed. Thirty complete
-reference years and every observed day of the selected window are required.
-A missing observation, missing climatology, unconfigured coordinates or stale
-status displays `No Data`, not `None` (normal/wet). With 30 annual samples,
+reference years and a water balance for every day of the selected window are required.
+Without an explicit gap repair, every day must be fully observed. Missing usable
+observations, missing climatology, unconfigured coordinates or stale status display
+`No Data`, not `None` (normal/wet). With 30 annual samples,
 extreme percentiles are coarse estimates, not precise return periods.
 
 After correcting raw observations or to recalculate manually:
@@ -590,6 +591,46 @@ This replaces only the last 90 days of derived local water balance for the
 configured station; raw observations and imported climate history are unchanged.
 A database transaction advisory lock prevents overlapping calculations. The
 baseline is validated before import and persisted for offline daily use.
+
+### Repairing isolated station outages
+
+An outage during a storm is not necessarily random, so replacing missing days
+with zero rain or a climatological median can bias the drought calculation.
+After applying the schema migration and rebuilding the scheduler, run the
+optional repair command for missing days in the current rolling windows:
+
+```bash
+docker compose exec daily-energy-scheduler python drought_job.py --repair-gaps
+```
+
+The command rechecks incomplete local days against retained raw observations
+before using ERA5. It requires at least 95% fully measured days in the window
+(at most one out of 30, or four out of 90, can be estimated), and only repairs
+dates at least seven days old to allow for ERA5's typical publication lag.
+It sends the configured station coordinates and elevation to Open-Meteo
+to retrieve hourly ERA5 precipitation and reference ET₀ for the eligible
+gap date range. Hour-ending UTC values are aggregated using the station's
+historical local-day boundaries, including DST. Fractional-hour timezone
+boundaries are prorated. Only requested missing dates are stored.
+
+The modeled values are kept separately in `drought_gap_fill` with their source
+and retrieval timestamp. They are never written into the raw observations,
+`daily_water_balance` or baseline. A valid local rainfall or ET₀ measurement
+always wins over its modeled counterpart, including measured zero rainfall.
+Rebuilding the station calculations or restoring raw readings therefore
+automatically supersedes any now-unnecessary estimates.
+
+Each window must still have a complete effective water balance after repair,
+and must meet the 95% fully measured-day threshold. Grafana appends `(est.)`
+to any classification that used modeled values. The exact number of days
+containing estimates is stored in `drought_status.estimated_days_30` and
+`estimated_days_90` (zero for fully measured classifications, null when unavailable).
+
+Normal scheduled calculations remain offline and reuse the cached repair data.
+Repeat the command when a future eligible outage occurs. ERA5 is a gridded
+reanalysis estimate, not a replacement for actual station measurements; it may
+miss the intensity of localized convective storms and its ET₀ formulation and
+exposure can differ. The provenance label remains important.
 
 ## Tests
 

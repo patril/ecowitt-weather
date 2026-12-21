@@ -6,10 +6,11 @@ from math import exp
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
-from drought import (BASELINE_START, BASELINE_END, accumulated, category, daily_et0,
+from drought import (BASELINE_START, BASELINE_END, accumulated, aggregate_archive_day,
+                     category, daily_et0, eligible_gap_dates, effective_day,
                      dates, extraterrestrial_radiation, percentile, penman_monteith,
-                     preferred_daily_rain, reference_values, validate_baseline)
-from drought_job import fetch_baseline, read_baseline_csv, run, station_config
+                     preferred_daily_rain, reference_values, repaired_window, validate_baseline)
+from drought_job import fetch_baseline, fetch_gap_days, read_baseline_csv, run, station_config, store_gap_days
 
 
 class EvapotranspirationTests(unittest.TestCase):
@@ -122,6 +123,99 @@ class DroughtTests(unittest.TestCase):
         self.assertEqual(read_baseline_csv(stream), valid)
 
 
+class GapRepairTests(unittest.TestCase):
+    def setUp(self):
+        self.end = date(2026, 12, 20)
+        self.local = {d: (0, 2) for d in dates(self.end - timedelta(days=89), self.end)}
+
+    def test_two_day_outage_repaired_without_affecting_recent_window(self):
+        gaps = [date(2026, 10, 16), date(2026, 10, 17)]
+        for d in gaps:
+            self.local[d] = (None, None)
+        archive = {d: (10, 3) for d in gaps}
+        self.assertEqual(eligible_gap_dates(self.local, {}, self.end), gaps)
+        self.assertEqual(repaired_window(self.local, {}, self.end, 90), (None, None))
+        self.assertEqual(repaired_window(self.local, archive, self.end, 90), (-162, 2))
+        self.assertEqual(repaired_window(self.local, archive, self.end, 30), (-60, 0))
+        self.assertEqual(eligible_gap_dates(self.local, archive, self.end), [])
+
+    def test_measured_zero_wins_over_reanalysis_and_recovered_day_supersedes(self):
+        missing = date(2026, 12, 5)
+        archive = {missing: (99, 4)}
+        self.local[missing] = (0, None)
+        self.assertEqual(effective_day(self.local[missing], archive[missing]), (0, 4))
+        self.assertEqual(repaired_window(self.local, archive, self.end, 30), (-62, 1))
+        self.local[missing] = (1, 2)
+        self.assertEqual(repaired_window(self.local, archive, self.end, 30), (-59, 0))
+
+    def test_at_most_four_90_day_gaps_and_one_30_day_gap(self):
+        gaps = [self.end - timedelta(days=i) for i in (20, 40, 50, 60)]
+        for d in gaps:
+            self.local[d] = (None, None)
+        archive = {d: (0, 2) for d in gaps}
+        self.assertEqual(repaired_window(self.local, archive, self.end, 90), (-180, 4))
+        self.assertEqual(repaired_window(self.local, archive, self.end, 30), (-60, 1))
+        extra = self.end - timedelta(days=10)
+        self.local[extra] = (None, None)
+        archive[extra] = (0, 2)
+        for w in (30, 90):
+            self.assertEqual(repaired_window(self.local, archive, self.end, w), (None, None))
+        self.assertEqual(eligible_gap_dates(self.local, {}, self.end), [])
+
+    def test_recent_gaps_not_requested_until_archive_is_available(self):
+        self.local[self.end - timedelta(days=5)] = (None, None)
+        older = self.end - timedelta(days=6)
+        self.local[older] = (None, None)
+        self.assertEqual(eligible_gap_dates(self.local, {}, self.end), [older])
+
+    def test_hour_ending_aggregation_preserves_dst_and_partial_hour_timezones(self):
+        for day, tz, hours in ((date(2026, 3, 8), "America/New_York", 23),
+                               (date(2026, 11, 1), "America/New_York", 25),
+                               (date(2026, 10, 16), "America/New_York", 24),
+                               (date(2026, 10, 16), "Asia/Kolkata", 24)):
+            start = datetime.combine(day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+            hourly = {start + timedelta(hours=i): (1, 2) for i in range(72)}
+            self.assertEqual(aggregate_archive_day(hourly, day, ZoneInfo(tz)), (hours, hours * 2))
+        day = date(2026, 10, 16)
+        start = datetime(2026, 10, 16, 4, tzinfo=timezone.utc)
+        hourly = {start + timedelta(hours=i): (1, 2) for i in range(25)}
+        hourly[start] = (999, 999)  # preceding hour is outside the local day
+        hourly[start + timedelta(hours=1)] = (None, 2)
+        self.assertEqual(aggregate_archive_day(hourly, day, ZoneInfo("America/New_York")), (None, 48))
+        hourly[start + timedelta(hours=1)] = (1, 2)
+        self.assertEqual(aggregate_archive_day(hourly, day, ZoneInfo("America/New_York")), (24, 48))
+
+    @patch("requests.get")
+    def test_fetch_recent_era5_uses_utc_then_stores_only_requested_day(self, get):
+        first = datetime(2026, 10, 16, tzinfo=timezone.utc)
+        stamps = [int((first + timedelta(hours=i)).timestamp()) for i in range(48)]
+        get.return_value.json.return_value = {
+            "utc_offset_seconds": 0,
+            "hourly_units": {"time": "unixtime", "precipitation": "mm", "et0_fao_evapotranspiration": "mm"},
+            "hourly": {"time": stamps, "precipitation": [1.0] * 48,
+                       "et0_fao_evapotranspiration": [0.5] * 48},
+        }
+        config = ("site", 27, -82, "America/New_York", 13, 2.4)
+        d = date(2026, 10, 16)
+        self.assertEqual(fetch_gap_days(config, [d]), {d: (24, 12)})
+        params = get.call_args.kwargs["params"]
+        self.assertEqual((params["start_date"], params["end_date"], params["timezone"]),
+                         ("2026-10-16", "2026-10-17", "GMT"))
+        self.assertEqual(params["models"], "era5")
+        get.return_value.json.return_value["hourly_units"]["precipitation"] = "inch"
+        with self.assertRaises(ValueError):
+            fetch_gap_days(config, [d])
+
+    def test_separate_storage_preserves_prior_valid_estimate(self):
+        cur = MagicMock()
+        d = date(2026, 10, 16)
+        old = {d: (3, None)}
+        self.assertEqual(store_gap_days(cur, "site", {d: (None, 4)}, old), 1)
+        self.assertEqual(old[d], (3, 4))
+        self.assertEqual(cur.execute.call_args.args[1], ("site", d, 3, 4))
+        self.assertIn("INSERT INTO drought_gap_fill", cur.execute.call_args.args[0])
+
+
 class JobTests(unittest.TestCase):
     def test_coordinates_opt_in_and_global_config(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -163,16 +257,16 @@ class JobTests(unittest.TestCase):
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchone.return_value = (True,)
         current_day = date(2026, 6, 1)
-        local = [(d, -3.0) for d in dates(current_day - timedelta(days=90),
+        local = [(d, 0.0, 3.0) for d in dates(current_day - timedelta(days=90),
                                            current_day - timedelta(days=1))]
         baseline = [(d, -1.0) for d in dates(BASELINE_START, BASELINE_END)]
-        cur.fetchall.side_effect = [local, baseline]
+        cur.fetchall.side_effect = [local, [], baseline]
         config = ("site", 0, 0, "UTC", 0, 2)
         with patch("drought_job.calculate_day") as calc:
             self.assertEqual(run(conn, config,
                          now=datetime(2026, 6, 1, 12, tzinfo=timezone.utc)), 0)
             calc.assert_not_called()
-        self.assertEqual(cur.execute.call_args.args[1][-2:], ("D4", "D4"))
+        self.assertEqual(cur.execute.call_args.args[1][-4:], (0, 0, "D4", "D4"))
 
     def test_missing_local_day_affects_only_window_containing_it(self):
         conn = MagicMock()
@@ -180,14 +274,41 @@ class JobTests(unittest.TestCase):
         cur.fetchone.return_value = (True,)
         current_day = date(2026, 6, 1)
         first = current_day - timedelta(days=90)
-        local = [(d, None if d == first else -3.0) for d in dates(first, current_day - timedelta(days=1))]
+        local = [(d, None, None) if d == first else (d, 0.0, 3.0)
+                 for d in dates(first, current_day - timedelta(days=1))]
         baseline = [(d, -1.0) for d in dates(BASELINE_START, BASELINE_END)]
-        cur.fetchall.side_effect = [local, baseline]
+        cur.fetchall.side_effect = [local, [], baseline]
         config = ("site", 0, 0, "UTC", 0, 2)
         with patch("drought_job.calculate_day") as calc:
             run(conn, config, now=datetime(2026, 6, 1, 12, tzinfo=timezone.utc))
             calc.assert_not_called()
         self.assertEqual(cur.execute.call_args.args[1][-2:], ("D4", None))
+
+
+    def test_explicit_repair_and_offline_reuse(self):
+        current_day = date(2026, 12, 21)
+        gap_days = {date(2026, 10, 16), date(2026, 10, 17)}
+        local = [(d, None, None) if d in gap_days else (d, 0.0, 3.0)
+                 for d in dates(current_day - timedelta(days=90), current_day - timedelta(days=1))]
+        baseline = [(d, -1.0) for d in dates(BASELINE_START, BASELINE_END)]
+        config = ("site", 0, 0, "UTC", 0, 2)
+        now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = (True,)
+        cur.fetchall.side_effect = [local, [], baseline]
+        with patch("drought_job.calculate_day", return_value=(None, None)) as calc, \
+                patch("drought_job.fetch_gap_days", return_value={d: (0, 3) for d in gap_days}) as fetch:
+            self.assertEqual(run(conn, config, now=now, repair=True), 2)
+            self.assertEqual(calc.call_count, 2)
+            fetch.assert_called_once_with(config, sorted(gap_days))
+        self.assertEqual(cur.execute.call_args.args[1][-4:], (0, 2, "D4", "D4"))
+        cur.fetchall.side_effect = [local, [(d, 0, 3) for d in gap_days], baseline]
+        with patch("drought_job.calculate_day") as calc, patch("drought_job.fetch_gap_days") as fetch:
+            self.assertEqual(run(conn, config, now=now), 0)
+            calc.assert_not_called()
+            fetch.assert_not_called()
+        self.assertEqual(cur.execute.call_args.args[1][-4:], (0, 2, "D4", "D4"))
 
 
 if __name__ == "__main__":

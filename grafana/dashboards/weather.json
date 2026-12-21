@@ -1359,7 +1359,7 @@
         "type": "postgres",
         "uid": "weather-postgres"
       },
-      "description": "Local 30- and 90-day precipitation minus FAO-56 reference ET, ranked against 1991–2020 water balances for the same seasonal end date. Uses USDM percentile bands, not official USDM status. No Data means missing baseline, incomplete sensor coverage, or stale results. Ends yesterday in station-local time, independent of dashboard time picker.",
+      "description": "Local 30- and 90-day precipitation minus FAO-56 reference ET, ranked against 1991–2020 water balances for the same seasonal end date. Uses USDM percentile bands, not official USDM status. (est.) indicates at least one missing station input was replaced by ERA5; at least 95% of days must be fully measured and every day must have a usable balance. No Data means missing baseline, unusable coverage, or stale results. Ends yesterday in station-local time, independent of dashboard time picker.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1404,6 +1404,36 @@
                   "index": 6,
                   "text": "No Data",
                   "color": "gray"
+                },
+                "None*": {
+                  "index": 7,
+                  "text": "None (est.)",
+                  "color": "green"
+                },
+                "D0*": {
+                  "index": 8,
+                  "text": "D0 · Abnormally dry (est.)",
+                  "color": "#f0dc00"
+                },
+                "D1*": {
+                  "index": 9,
+                  "text": "D1 · Moderate (est.)",
+                  "color": "#fcd37f"
+                },
+                "D2*": {
+                  "index": 10,
+                  "text": "D2 · Severe (est.)",
+                  "color": "#ffaa00"
+                },
+                "D3*": {
+                  "index": 11,
+                  "text": "D3 · Extreme (est.)",
+                  "color": "#e60000"
+                },
+                "D4*": {
+                  "index": 12,
+                  "text": "D4 · Exceptional (est.)",
+                  "color": "#730000"
                 }
               }
             }
@@ -1447,7 +1477,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT COALESCE(s.category_30, 'No Data') AS \"30 days\", COALESCE(s.category_90, 'No Data') AS \"90 days\" FROM (SELECT 1) AS anchor LEFT JOIN drought_status s ON s.singleton AND s.observation_date = CURRENT_DATE - 1 AND s.calculated_at >= NOW() - INTERVAL '26 hours' ",
+          "rawSql": "SELECT COALESCE(s.category_30 || CASE WHEN s.estimated_days_30 > 0 THEN '*' ELSE '' END, 'No Data') AS \"30 days\", COALESCE(s.category_90 || CASE WHEN s.estimated_days_90 > 0 THEN '*' ELSE '' END, 'No Data') AS \"90 days\" FROM (SELECT 1) AS anchor LEFT JOIN drought_status s ON s.singleton AND s.observation_date = CURRENT_DATE - 1 AND s.calculated_at >= NOW() - INTERVAL '26 hours' ",
           "refId": "A"
         }
       ],
