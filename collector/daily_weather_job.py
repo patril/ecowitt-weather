@@ -127,7 +127,15 @@ def calculate_and_upsert(observation_date: date) -> None:
                     sample_count = EXCLUDED.sample_count,
                     calculated_at = NOW()
                 """,
-                (start, end, start, end, start, end, start, end, observation_date, observation_date),
+                (
+                    start, end,  # Weather aggregates
+                    start, end,  # High temperature timestamp
+                    start, end,  # Low temperature timestamp
+                    start, end,  # Rain aggregates
+                    start, end,  # Lightning aggregates
+                    observation_date,  # Solar energy lookup
+                    observation_date,  # Summary date
+                ),
             )
         conn.commit()
 
